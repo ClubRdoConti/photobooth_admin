@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Helper privilégié de photobooth-admin.
+# Seules les actions ci-dessous sont autorisées ; le TUI n'a pas besoin d'être root.
+set -euo pipefail
+
+SYSTEMCTL="$(command -v systemctl || echo /usr/bin/systemctl)"
+APT_GET="$(command -v apt-get || echo /usr/bin/apt-get)"
+
+usage() {
+    echo "Usage: $0 <action> [arguments]" >&2
+    echo "Actions: restart-service <service> | apt-update | apt-upgrade | reboot |" >&2
+    echo "         cups-enable <file> | cups-disable <file> | cups-cancel-all <file>" >&2
+    exit 2
+}
+
+[[ $# -ge 1 ]] || usage
+ACTION="$1"
+shift
+
+case "$ACTION" in
+    restart-service)
+        [[ $# -eq 1 ]] || usage
+        SERVICE="$1"
+        if [[ ! "$SERVICE" =~ ^(pibooth|photobooth|photo-sync|smbd|cups|nginx)([.@-][A-Za-z0-9_.@-]+)?$ ]]; then
+            echo "Service non autorisé : $SERVICE" >&2
+            exit 2
+        fi
+        exec "$SYSTEMCTL" restart "$SERVICE"
+        ;;
+    apt-update)
+        [[ $# -eq 0 ]] || usage
+        exec "$APT_GET" update
+        ;;
+    apt-upgrade)
+        [[ $# -eq 0 ]] || usage
+        export DEBIAN_FRONTEND=noninteractive
+        exec "$APT_GET" -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+        ;;
+    reboot)
+        [[ $# -eq 0 ]] || usage
+        exec "$SYSTEMCTL" reboot
+        ;;
+    cups-enable)
+        [[ $# -eq 1 ]] || usage
+        QUEUE="$1"
+        [[ "$QUEUE" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "File invalide" >&2; exit 2; }
+        exec "$(command -v cupsenable || echo /usr/sbin/cupsenable)" "$QUEUE"
+        ;;
+    cups-disable)
+        [[ $# -eq 1 ]] || usage
+        QUEUE="$1"
+        [[ "$QUEUE" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "File invalide" >&2; exit 2; }
+        exec "$(command -v cupsdisable || echo /usr/sbin/cupsdisable)" "$QUEUE"
+        ;;
+    cups-cancel-all)
+        [[ $# -eq 1 ]] || usage
+        QUEUE="$1"
+        [[ "$QUEUE" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "File invalide" >&2; exit 2; }
+        exec "$(command -v cancel || echo /usr/bin/cancel)" -a "$QUEUE"
+        ;;
+    *)
+        usage
+        ;;
+esac
