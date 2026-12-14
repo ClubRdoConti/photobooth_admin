@@ -133,6 +133,33 @@ class PhotoboothAdminApp(App):
         height: auto;
         margin-top: 1;
     }
+
+    FrameImportScreen {
+        align: center middle;
+        background: $background;
+    }
+
+    #frame-import-dialog {
+        width: 80;
+        height: auto;
+        max-height: 80%;
+        border: thick $primary;
+        background: $panel;
+        padding: 1 2;
+    }
+
+    #frame-import-message {
+        margin-bottom: 1;
+        height: auto;
+    }
+
+    #frame-import-path {
+        margin-bottom: 1;
+    }
+
+    #frame-import-buttons {
+        height: auto;
+    }
     """
 
     BINDINGS: ClassVar[list[tuple[str, str, str]]] = [

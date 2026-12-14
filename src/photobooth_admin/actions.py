@@ -9,8 +9,12 @@ import os
 import re
 import shlex
 import shutil
+import signal
+import stat
 import tarfile
 import tempfile
+import time
+import zipfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +24,7 @@ from .config import Config, GalleryConfig, expand_path, parse_photo_sync_conf
 from .system import (
     IMAGE_EXTENSIONS,
     Result,
+    image_size,
     list_frames,
     run,
     run_helper,
@@ -396,6 +401,113 @@ def delete_frame_set(
     return {"name": name, "archive": archive_path}
 
 
+def import_frame_set(zip_path: Path, templates_dir: Path) -> dict[str, object]:
+    """Importe un jeu ZIP valide dans Templates/<nom>/ sans écrasement."""
+    zip_path = expand_path(zip_path)
+    templates_dir = expand_path(templates_dir)
+    _require_absolute(zip_path, "Archive ZIP")
+    _require_absolute(templates_dir, "Dossier des modèles")
+    if not zip_path.is_file() or zip_path.suffix.lower() != ".zip":
+        raise ValueError(f"Fichier ZIP introuvable ou invalide : {zip_path}")
+
+    max_files = 2000
+    max_uncompressed = 2 * 1024**3
+    with tempfile.TemporaryDirectory(prefix="photobooth-frame-import-") as temp:
+        staging = Path(temp)
+        try:
+            with zipfile.ZipFile(zip_path) as archive:
+                members = archive.infolist()
+                if len(members) > max_files:
+                    raise ValueError("L'archive contient trop de fichiers.")
+                if sum(member.file_size for member in members) > max_uncompressed:
+                    raise ValueError("L'archive dépasse la taille maximale de 2 Go.")
+
+                for member in members:
+                    parts = member.filename.replace("\\", "/").split("/")
+                    mode = member.external_attr >> 16
+                    if (
+                        member.filename.startswith(("/", "\\"))
+                        or any(part in {"", ".", ".."} for part in parts[:-1])
+                        or (parts and parts[0].endswith(":"))
+                        or stat.S_ISLNK(mode)
+                    ):
+                        raise ValueError(
+                            f"Chemin non autorisé dans le ZIP : {member.filename}"
+                        )
+                archive.extractall(staging)
+        except zipfile.BadZipFile as exc:
+            raise ValueError("Le fichier sélectionné n'est pas un ZIP valide.") from exc
+
+        candidates: dict[tuple[Path, str], tuple[Path, Path]] = {}
+        for file_1 in staging.rglob("*_1.png"):
+            if not file_1.is_file() or file_1.is_symlink():
+                continue
+            name = file_1.name[:-6]
+            file_4 = file_1.with_name(f"{name}_4.png")
+            if file_4.is_file() and not file_4.is_symlink():
+                candidates[(file_1.parent, name)] = (file_1, file_4)
+        if len(candidates) != 1:
+            raise ValueError(
+                "Le ZIP doit contenir exactement une paire <nom>_1.png / <nom>_4.png."
+            )
+
+        (source_dir, name), (file_1, file_4) = next(iter(candidates.items()))
+        if name.startswith(".") or name in {"", ".", ".."}:
+            raise ValueError("Le nom du modèle contenu dans le ZIP est invalide.")
+        if image_size(file_1) is None or image_size(file_4) is None:
+            raise ValueError("Les deux cadres doivent être des images PNG valides.")
+        xml_files = sorted(
+            (
+                path
+                for path in source_dir.iterdir()
+                if path.is_file()
+                and path.suffix.lower() == ".xml"
+                and not path.is_symlink()
+            ),
+            key=lambda path: path.name.lower(),
+        )
+        if not xml_files:
+            raise ValueError(
+                f"Le ZIP doit obligatoirement contenir un fichier XML pour le cadre « {name} »."
+            )
+        xml_source = next(
+            (path for path in xml_files if path.name.lower() == f"{name}.xml".lower()),
+            xml_files[0],
+        )
+
+        templates_dir.mkdir(parents=True, exist_ok=True)
+        destination = templates_dir / name
+        if destination.exists():
+            raise FileExistsError(f"Le modèle « {name} » existe déjà.")
+        destination.mkdir()
+        try:
+            shutil.copy2(file_1, destination / file_1.name)
+            shutil.copy2(file_4, destination / file_4.name)
+            companions = sorted(
+                (
+                    path
+                    for path in source_dir.iterdir()
+                    if path.is_file()
+                    and path not in {file_1, file_4, xml_source}
+                    and path.suffix.lower() == ".json"
+                    and not path.is_symlink()
+                ),
+                key=lambda path: path.name.lower(),
+            )
+            for companion in (xml_source, *companions):
+                shutil.copy2(companion, destination / companion.name)
+        except Exception:
+            shutil.rmtree(destination, ignore_errors=True)
+            raise
+
+    frames = list_frames(templates_dir, Path())
+    item = next((frame for frame in frames if frame.name == name), None)
+    if item is None:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise RuntimeError("Le modèle importé n'a pas pu être vérifié.")
+    return {"name": name, "path": destination, "frame": item}
+
+
 # --------------------------------------------------------------- imprimante
 QUEUE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -483,8 +595,71 @@ def restart_service(name: str) -> Result:
     return run_helper("restart-service", name, timeout=60)
 
 
+def stop_pibooth(config: Config) -> Result:
+    """Arrête pibooth, soit via son service systemd, soit par SIGTERM utilisateur."""
+    if config.services.pibooth:
+        return run_helper("stop-service", config.services.pibooth, timeout=60)
+
+    pids: list[int] = []
+    proc_root = Path("/proc")
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError as exc:
+        return Result(["stop-pibooth"], 1, "", str(exc))
+
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv = [
+                value.decode("utf-8", "replace")
+                for value in (entry / "cmdline").read_bytes().split(b"\0")
+                if value
+            ]
+        except OSError:
+            continue
+        executable_names = {Path(value).name for value in argv}
+        if "pibooth" in executable_names or (
+            "-m" in argv
+            and argv[argv.index("-m") + 1 : argv.index("-m") + 2] == ["pibooth"]
+        ):
+            pids.append(int(entry.name))
+
+    if not pids:
+        return Result(["stop-pibooth"], 1, "", "Aucun processus pibooth en cours.")
+
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError as exc:
+            return Result(["kill", "-TERM", *map(str, pids)], 1, "", str(exc))
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        remaining = [pid for pid in pids if (proc_root / str(pid)).exists()]
+        if not remaining:
+            return Result(
+                ["kill", "-TERM", *map(str, pids)],
+                0,
+                "pibooth arrêté proprement.",
+            )
+        time.sleep(0.2)
+    return Result(
+        ["kill", "-TERM", *map(str, pids)],
+        1,
+        "",
+        "pibooth ne s'est pas arrêté après SIGTERM ; aucun arrêt forcé n'a été effectué.",
+    )
+
+
 def reboot_pi() -> Result:
     return run_helper("reboot", timeout=15)
+
+
+def shutdown_pi() -> Result:
+    return run_helper("poweroff", timeout=15)
 
 
 def apt_update() -> Result:

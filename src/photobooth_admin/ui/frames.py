@@ -2,21 +2,64 @@
 
 from __future__ import annotations
 
-from typing import Any
+from pathlib import Path
+from typing import Any, ClassVar
 
 from rich.table import Table
 from textual import on
 from textual.app import ComposeResult
-from textual.containers import Horizontal
-from textual.widgets import Button, DataTable, Static
+from textual.containers import Container, Horizontal
+from textual.screen import ModalScreen
+from textual.widgets import Button, DataTable, Input, Static
 
 from .. import system
-from ..actions import activate_frame_set, delete_frame_set
+from ..actions import activate_frame_set, delete_frame_set, import_frame_set
 from .common import BasePane
 
 
 def _dimensions(size: tuple[int, int] | None) -> str:
     return f"{size[0]}×{size[1]}" if size else "-"
+
+
+class FrameImportScreen(ModalScreen[str | None]):
+    """Demande le chemin d'une archive ZIP accessible sur le Pi."""
+
+    BINDINGS: ClassVar[list[tuple[str, str, str]]] = [("escape", "cancel", "Annuler")]
+
+    def compose(self) -> ComposeResult:
+        with Container(id="frame-import-dialog"):
+            yield Static(
+                "Chemin du fichier ZIP sur le photobooth.\n"
+                "Le ZIP doit contenir une paire <nom>_1.png / <nom>_4.png "
+                "et un fichier XML obligatoire (de préférence <nom>.xml).",
+                id="frame-import-message",
+            )
+            yield Input(placeholder="/home/pi/cadre.zip", id="frame-import-path")
+            with Horizontal(id="frame-import-buttons"):
+                yield Button("Annuler", id="frame-import-cancel")
+                yield Button("Importer", id="frame-import-ok", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#frame-import-path", Input).focus()
+
+    @on(Button.Pressed, "#frame-import-cancel")
+    def _cancel_clicked(self) -> None:
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#frame-import-ok")
+    def _import_clicked(self) -> None:
+        path = self.query_one("#frame-import-path", Input).value.strip()
+        if not path:
+            self.notify("Indique le chemin du fichier ZIP.", severity="error")
+            return
+        self.dismiss(path)
+
+    @on(Input.Submitted, "#frame-import-path")
+    def _path_submitted(self) -> None:
+        self._import_clicked()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class FramesPane(BasePane):
@@ -29,6 +72,7 @@ class FramesPane(BasePane):
         yield Static(id="frames-summary", classes="card")
         with Horizontal(classes="actions"):
             yield Button("Rafraîchir", id="frames-refresh", variant="primary")
+            yield Button("Importer un cadre ZIP", id="frames-import")
             yield Button("Activer le cadre", id="frames-activate")
             yield Button("Supprimer le modèle", id="frames-delete", variant="error")
         table = DataTable(id="frames-table", cursor_type="row", zebra_stripes=True)
@@ -39,7 +83,8 @@ class FramesPane(BasePane):
         yield Static(
             "L'activation copie le jeu vers cadre_1.png, cadre_4.png et template.xml "
             "dans le dossier des cadres actifs, comme le fait CadreSelecteur. "
-            "Un redémarrage de pibooth peut être nécessaire pour recharger le cadre.",
+            "Importe un ZIP contenant une paire _1.png / _4.png ; transfère-le d'abord "
+            "sur le Pi avec scp si nécessaire. Un XML est facultatif.",
             classes="hint",
         )
 
@@ -138,6 +183,38 @@ class FramesPane(BasePane):
 
     @on(Button.Pressed, "#frames-refresh")
     def _refresh_clicked(self) -> None:
+        self.refresh_data()
+
+    @on(Button.Pressed, "#frames-import")
+    def _import_clicked(self) -> None:
+        if not self.config.templates_path().is_absolute():
+            self.notify(
+                "Dossier des modèles non configuré : renseigne un chemin absolu dans Réglages.",
+                "error",
+            )
+            return
+        self.app.push_screen(FrameImportScreen(), self._import_path_selected)
+
+    def _import_path_selected(self, zip_path: str | None) -> None:
+        if not zip_path:
+            return
+        self.start_action(
+            f"Import du cadre depuis {zip_path}…",
+            lambda: import_frame_set(
+                Path(zip_path),
+                self.config.templates_path(),
+            ),
+            self._after_import,
+        )
+
+    def _after_import(self, result: dict[str, Any]) -> None:
+        frame = result["frame"]
+        self.notify(
+            f"Cadre « {result['name']} » importé dans Templates "
+            f"({_dimensions(frame.size_1)} / {_dimensions(frame.size_4)})."
+        )
+        self.log_action(f"Cadre importé : {result['name']}")
+        self._selected = result["name"]
         self.refresh_data()
 
     @on(Button.Pressed, "#frames-activate")

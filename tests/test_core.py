@@ -7,6 +7,7 @@ import json
 import os
 import tarfile
 import threading
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,9 @@ from photobooth_admin.actions import (
     archive_and_clear,
     clear_print_queue,
     delete_frame_set,
+    import_frame_set,
+    shutdown_pi,
+    stop_pibooth,
     upgrade_pibooth,
 )
 from photobooth_admin.config import Config, first_path, split_remote
@@ -277,6 +281,63 @@ def test_list_frames_ignores_incomplete(tmp_path: Path) -> None:
     assert items[0].size_1 == (1, 1)
 
 
+def test_import_frame_set_from_zip(tmp_path: Path) -> None:
+    source = tmp_path / "source" / "Nouveau"
+    source.mkdir(parents=True)
+    (source / "Nouveau_1.png").write_bytes(PNG_1X1)
+    (source / "Nouveau_4.png").write_bytes(PNG_1X1)
+    (source / "Nouveau.xml").write_text("<template/>", encoding="utf-8")
+    zip_path = tmp_path / "nouveau.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        for path in source.iterdir():
+            archive.write(path, f"export/Nouveau/{path.name}")
+
+    templates = tmp_path / "Templates"
+    result = import_frame_set(zip_path, templates)
+
+    assert result["name"] == "Nouveau"
+    assert (templates / "Nouveau/Nouveau_1.png").read_bytes() == PNG_1X1
+    assert (templates / "Nouveau/Nouveau_4.png").read_bytes() == PNG_1X1
+    assert (templates / "Nouveau/Nouveau.xml").read_text(
+        encoding="utf-8"
+    ) == "<template/>"
+    assert result["frame"].size_1 == (1, 1)
+
+
+def test_import_frame_set_rejects_duplicate_and_zip_slip(tmp_path: Path) -> None:
+    templates = tmp_path / "Templates"
+    existing = make_set(templates, "Existant")
+    zip_path = tmp_path / "existant.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("Existant/Existant_1.png", PNG_1X1)
+        archive.writestr("Existant/Existant_4.png", PNG_1X1)
+        archive.writestr("Existant/Existant.xml", "<template/>")
+    with pytest.raises(FileExistsError, match="existe déjà"):
+        import_frame_set(zip_path, templates)
+    assert existing.is_dir()
+
+    slip = tmp_path / "slip.zip"
+    with zipfile.ZipFile(slip, "w") as archive:
+        archive.writestr("../outside.txt", "nope")
+        archive.writestr("Modele/Modele_1.png", PNG_1X1)
+        archive.writestr("Modele/Modele_4.png", PNG_1X1)
+    with pytest.raises(ValueError, match="Chemin non autorisé"):
+        import_frame_set(slip, tmp_path / "OtherTemplates")
+    assert not (tmp_path / "outside.txt").exists()
+
+
+def test_import_frame_set_requires_xml(tmp_path: Path) -> None:
+    zip_path = tmp_path / "sans-xml.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("SansXML/SansXML_1.png", PNG_1X1)
+        archive.writestr("SansXML/SansXML_4.png", PNG_1X1)
+
+    with pytest.raises(ValueError, match="obligatoirement.*XML"):
+        import_frame_set(zip_path, tmp_path / "Templates")
+
+    assert not (tmp_path / "Templates/SansXML").exists()
+
+
 def test_image_size(tmp_path: Path) -> None:
     path = tmp_path / "pixel.png"
     path.write_bytes(PNG_1X1)
@@ -354,3 +415,22 @@ def test_upgrade_pibooth_uses_local_git_repo(tmp_path: Path, monkeypatch) -> Non
     assert result.ok
     assert calls[0] == ["git", "-C", str(repo), "pull", "--ff-only"]
     assert calls[1] == ["python3", "-m", "pip", "install", "-e", str(repo)]
+
+
+def test_pibooth_and_pi_power_actions_use_helper(monkeypatch) -> None:
+    calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def fake_helper(action: str, *args: str, timeout: float = 120) -> Result:
+        calls.append((action, args))
+        return Result(["helper", action, *args], 0, "ok")
+
+    monkeypatch.setattr("photobooth_admin.actions.run_helper", fake_helper)
+    cfg = Config()
+    cfg.services.pibooth = "pibooth.service"
+
+    assert stop_pibooth(cfg).ok
+    assert shutdown_pi().ok
+    assert calls == [
+        ("stop-service", ("pibooth.service",)),
+        ("poweroff", ()),
+    ]

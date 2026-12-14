@@ -11,7 +11,7 @@ from textual.containers import Horizontal
 from textual.widgets import Button, Static
 
 from .. import system
-from ..actions import reboot_pi, restart_service
+from ..actions import reboot_pi, restart_service, shutdown_pi, stop_pibooth
 from .common import BasePane
 
 
@@ -25,8 +25,10 @@ class DashboardPane(BasePane):
         yield Static(id="dash-services", classes="card")
         with Horizontal(classes="actions"):
             yield Button("Rafraîchir", id="dash-refresh", variant="primary")
+            yield Button("Arrêter pibooth", id="dash-stop-pibooth", variant="warning")
             yield Button("Redémarrer pibooth", id="dash-restart-pibooth")
             yield Button("Redémarrer le Pi", id="dash-reboot", variant="error")
+            yield Button("Éteindre le Pi", id="dash-shutdown", variant="error")
 
     def on_mount(self) -> None:
         self.refresh_data(full=True)
@@ -205,6 +207,22 @@ class DashboardPane(BasePane):
     def _refresh_clicked(self) -> None:
         self.refresh_data(full=True)
 
+    @on(Button.Pressed, "#dash-stop-pibooth")
+    def _stop_pibooth(self) -> None:
+        self.confirm(
+            "Arrêter pibooth ?\n\n"
+            "Le photobooth ne prendra plus de photos. Le Raspberry Pi restera allumé.",
+            self._do_stop_pibooth,
+            label="Arrêter pibooth",
+        )
+
+    def _do_stop_pibooth(self) -> None:
+        self.start_action(
+            "Arrêt de pibooth…",
+            lambda: stop_pibooth(self.config),
+            self._after_simple_result,
+        )
+
     @on(Button.Pressed, "#dash-restart-pibooth")
     def _restart_pibooth(self) -> None:
         name = self.config.services.pibooth
@@ -247,6 +265,28 @@ class DashboardPane(BasePane):
             reboot_pi,
             lambda result: self.notify(
                 "Redémarrage demandé. La connexion va se couper."
+                if result.ok
+                else f"Échec : {result.text}",
+                "information" if result.ok else "error",
+            ),
+        )
+
+    @on(Button.Pressed, "#dash-shutdown")
+    def _shutdown(self) -> None:
+        self.confirm(
+            "Éteindre complètement le Raspberry Pi ?\n\n"
+            "Le photobooth et le Pi vont s'arrêter. Il faudra le rallumer "
+            "physiquement pour le réutiliser.",
+            self._do_shutdown,
+            label="Éteindre le Pi",
+        )
+
+    def _do_shutdown(self) -> None:
+        self.start_action(
+            "Extinction du Raspberry Pi…",
+            shutdown_pi,
+            lambda result: self.notify(
+                "Extinction demandée. La connexion va se couper."
                 if result.ok
                 else f"Échec : {result.text}",
                 "information" if result.ok else "error",

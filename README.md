@@ -28,9 +28,9 @@ photos, lance plutôt la connexion depuis le dossier du projet sur le PC :
 
 | Onglet | Actions |
 |---|---|
-| **Tableau de bord** | Modèle, OS, uptime, charge, température, RAM, disques, photos, services, imprimante, galerie |
+| **Tableau de bord** | Modèle, OS, uptime, charge, température, RAM, disques, photos, services, imprimante, galerie ; arrêt/redémarrage de pibooth et extinction/redémarrage du Pi |
 | **Photos** | Inventaire photos + RAW, archive `tar.gz` téléchargée sur le PC avant nettoyage, option « garder les N dernières » |
-| **Cadres** | Liste des jeux `Templates/`, aperçu des dimensions, activation vers `Cadres/`, suppression archivée |
+| **Cadres** | Import d'un ZIP dans `Templates/`, liste et dimensions, activation vers `Cadres/`, suppression archivée |
 | **Impression** | État de la file CUPS, travaux en attente, purge du buffer, activation/désactivation |
 | **Galerie** | État SSH de la galerie, synchronisation rsync immédiate, vidage photos/miniatures/vues |
 | **Mises à jour** | `apt update/upgrade`, pibooth, `pibooth-twoflash`, plugin OLED, redémarrage |
@@ -106,7 +106,7 @@ photobooth-admin --detect   # remplit les champs vides et écrit la config
 - Les seules actions privilégiées passent par
   `/usr/local/sbin/photobooth-admin-helper`, autorisé par
   `/etc/sudoers.d/photobooth-admin`. Le helper valide l'action et ses arguments :
-  redémarrage de services connus, `apt update/upgrade`, redémarrage du Pi,
+  arrêt/redémarrage de services connus, `apt update/upgrade`, redémarrage ou extinction du Pi,
   activation/désactivation/purge d'une file CUPS.
 - La galerie est jointe par SSH avec la clé `id_galerie` créée par
   `install-photomaton.sh`.
@@ -166,15 +166,22 @@ du Pi ne sont pas écrasés par la version PyPI.
 
 ### Cadres
 
-Un « jeu de cadres » est un dossier de `Templates/` contenant `<nom>_1.png` et
-`<nom>_4.png` (et éventuellement `<nom>.xml`), ou une paire à plat
+Un « jeu de cadres » est un dossier de `Templates/` contenant `<nom>_1.png`,
+`<nom>_4.png` et `<nom>.xml`, ou une paire à plat
 `<nom>_1.png` / `<nom>_4.png`. L'activation copie les fichiers vers
 `Cadres/cadre_1.png`, `Cadres/cadre_4.png` et `Cadres/template.xml`, comme
 CadreSelecteur. Un redémarrage de pibooth peut être nécessaire pour recharger le
 cadre ; le TUI ne le fait pas automatiquement pour ne pas interrompre un événement.
 
 > Le TUI ne remplace pas l'éditeur CadreSelecteur : il gère l'activation, la
-> sauvegarde et la suppression des jeux déjà présents sur le Pi.
+> sauvegarde, l'import ZIP et la suppression des jeux présents sur le Pi.
+
+Pour importer un nouveau modèle, crée un ZIP contenant une paire
+`<nom>_1.png` / `<nom>_4.png` et le fichier XML obligatoire (de préférence
+`<nom>.xml`), transfère-le
+sur le Pi avec `scp`, puis utilise **Cadres → Importer un cadre ZIP** et indique
+le chemin du fichier. Le modèle est créé sous `Templates/<nom>/` ; un nom déjà
+utilisé est refusé et aucun modèle existant n'est écrasé.
 
 ### Photos et galerie
 

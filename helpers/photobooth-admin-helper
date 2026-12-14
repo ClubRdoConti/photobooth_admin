@@ -8,7 +8,7 @@ APT_GET="$(command -v apt-get || echo /usr/bin/apt-get)"
 
 usage() {
     echo "Usage: $0 <action> [arguments]" >&2
-    echo "Actions: restart-service <service> | apt-update | apt-upgrade | reboot |" >&2
+    echo "Actions: restart-service <service> | stop-service <service> | apt-update | apt-upgrade | reboot | poweroff |" >&2
     echo "         cups-enable <file> | cups-disable <file> | cups-cancel-all <file>" >&2
     exit 2
 }
@@ -27,6 +27,15 @@ case "$ACTION" in
         fi
         exec "$SYSTEMCTL" restart "$SERVICE"
         ;;
+    stop-service)
+        [[ $# -eq 1 ]] || usage
+        SERVICE="$1"
+        if [[ ! "$SERVICE" =~ ^(pibooth|photobooth|photo-sync|smbd|cups|nginx)([.@-][A-Za-z0-9_.@-]+)?$ ]]; then
+            echo "Service non autorisé : $SERVICE" >&2
+            exit 2
+        fi
+        exec "$SYSTEMCTL" stop "$SERVICE"
+        ;;
     apt-update)
         [[ $# -eq 0 ]] || usage
         exec "$APT_GET" update
@@ -39,6 +48,10 @@ case "$ACTION" in
     reboot)
         [[ $# -eq 0 ]] || usage
         exec "$SYSTEMCTL" reboot
+        ;;
+    poweroff)
+        [[ $# -eq 0 ]] || usage
+        exec "$SYSTEMCTL" poweroff
         ;;
     cups-enable)
         [[ $# -eq 1 ]] || usage
