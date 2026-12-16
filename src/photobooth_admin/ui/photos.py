@@ -12,7 +12,7 @@ from textual.containers import Horizontal
 from textual.widgets import Button, DataTable, Input, Label, Static
 
 from .. import system
-from ..actions import archive_and_clear
+from ..actions import archive_and_clear, clear_photos
 from .common import BasePane
 
 
@@ -25,6 +25,7 @@ class PhotosPane(BasePane):
             yield Label("dernières", classes="field-label")
             yield Button("Rafraîchir", id="photos-refresh", variant="primary")
             yield Button("Archiver et vider", id="photos-clear", variant="error")
+            yield Button("Juste vider", id="photos-empty", variant="error")
         table = DataTable(id="photos-table", cursor_type="row", zebra_stripes=True)
         table.add_columns("Fichier", "Taille", "Date")
         yield table
@@ -148,6 +149,49 @@ class PhotosPane(BasePane):
             lambda: self._do_clear(keep, download_url, download_token),
             label="Télécharger et vider",
         )
+
+    @on(Button.Pressed, "#photos-empty")
+    def _empty_clicked(self) -> None:
+        photo_dir = self.config.photography_dir()
+        if not photo_dir.is_absolute():
+            self.notify(
+                "Dossier photos non configuré : renseigne un chemin absolu dans Réglages.",
+                "error",
+            )
+            return
+        stats = system.photo_stats(photo_dir)
+        if stats.count == 0 and stats.raw_count == 0:
+            self.notify("Aucune photo à vider.", "warning")
+            return
+        self.confirm(
+            "[b red]Suppression définitive sans archive[/b red]\n\n"
+            f"Dossier : {stats.directory}\n"
+            f"{stats.count} photo(s) et {stats.raw_count} fichier(s) RAW "
+            f"({system.human_size(stats.size + stats.raw_size)}) seront supprimés "
+            "sans sauvegarde. Cette action est irréversible.",
+            self._do_empty,
+            label="Supprimer sans archive",
+        )
+
+    def _do_empty(self) -> None:
+        self.start_action(
+            "Suppression définitive des photos et RAW sans archive…",
+            lambda: clear_photos(self.config.photography_dir()),
+            self._after_empty,
+        )
+
+    def _after_empty(self, result: dict[str, Any]) -> None:
+        deleted = result["deleted"]
+        errors = result["errors"]
+        if errors:
+            self.notify(
+                f"{deleted} fichier(s) supprimé(s), {len(errors)} erreur(s) — voir le journal.",
+                "warning",
+            )
+        else:
+            self.notify(f"{deleted} fichier(s) supprimé(s) sans archive.")
+        self.log_action(f"Suppression photos sans archive : {deleted} fichier(s)")
+        self.refresh_data()
 
     def _do_clear(self, keep: int, download_url: str, download_token: str) -> None:
         self.start_action(

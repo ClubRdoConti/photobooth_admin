@@ -302,6 +302,47 @@ def archive_and_clear(
             shutil.rmtree(temporary_dir, ignore_errors=True)
 
 
+def clear_photos(photo_dir: Path, progress: Progress = None) -> dict[str, object]:
+    """Supprime les photos finales et tous les fichiers RAW sans créer d'archive."""
+    photo_dir = expand_path(photo_dir)
+    _require_absolute(photo_dir, "Dossier photos")
+    if not photo_dir.is_dir():
+        raise FileNotFoundError(f"Dossier photos introuvable : {photo_dir}")
+
+    photos: list[Path] = []
+    with os.scandir(photo_dir) as entries:
+        for entry in entries:
+            if (
+                entry.is_file(follow_symlinks=False)
+                and Path(entry.name).suffix.lower() in IMAGE_EXTENSIONS
+            ):
+                photos.append(Path(entry.path))
+    raw_files = _raw_files(photo_dir)
+    to_delete = [*photos, *raw_files]
+    errors: list[str] = []
+    for index, path in enumerate(to_delete, start=1):
+        try:
+            path.unlink()
+        except OSError as exc:
+            errors.append(f"{path.relative_to(photo_dir)} : {exc}")
+        if index % 50 == 0:
+            _call(progress, f"Suppression : {index}/{len(to_delete)}")
+
+    raw_dir = photo_dir / "raw"
+    if raw_dir.is_dir():
+        for directory in sorted(
+            (path for path in raw_dir.rglob("*") if path.is_dir()),
+            key=lambda path: len(path.parts),
+            reverse=True,
+        ):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+
+    return {"deleted": len(to_delete) - len(errors), "errors": errors}
+
+
 # ------------------------------------------------------------------- cadres
 def _find_frame_set(templates_dir: Path, name: str):
     if name in {"", ".", ".."} or "/" in name or "\\" in name:

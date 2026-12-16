@@ -15,6 +15,7 @@ import pytest
 from photobooth_admin.actions import (
     activate_frame_set,
     archive_and_clear,
+    clear_photos,
     clear_print_queue,
     delete_frame_set,
     import_frame_set,
@@ -123,6 +124,26 @@ def test_archive_empty(tmp_path: Path) -> None:
     result = archive_and_clear(photos, tmp_path / "archives")
     assert result["archive"] is None
     assert result["archived"] == 0
+
+
+def test_clear_photos_without_archive(tmp_path: Path) -> None:
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    image = make_photo(photos / "image.jpg")
+    raw = photos / "raw" / "session"
+    raw.mkdir(parents=True)
+    raw_file = make_photo(raw / "capture.dng")
+    note = photos / "note.txt"
+    note.write_text("à conserver", encoding="utf-8")
+
+    result = clear_photos(photos)
+
+    assert result == {"deleted": 2, "errors": []}
+    assert not image.exists()
+    assert not raw_file.exists()
+    assert not raw.exists()
+    assert note.exists()
+    assert not (tmp_path / "archives").exists()
 
 
 def test_raw_only_directory_is_archived_and_cleared(tmp_path: Path) -> None:
